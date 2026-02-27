@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>4Ps Attendance Monitoring System</title> 
+
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+:root{
+  --blue:#1e5aa8;
+  --green:#27ae60;
+  --red:#e74c3c;
+  --bg:#f4f7fb;
+}
+body{font-family:Arial;background:var(--bg);margin:0}
+#app{padding:30px}
+.card{background:white;padding:30px;border-radius:10px;max-width:1100px;margin:auto;box-shadow:0 4px 10px rgba(0,0,0,0.1)}
+input,button{width:100%;padding:10px;margin:5px 0;box-sizing:border-box}
+button{background:var(--blue);color:white;border:none;cursor:pointer}
+button:disabled{background:gray}
+.green{background:var(--green)}
+.red{background:var(--red)}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:14px}
+th,td{border:1px solid #ddd;padding:6px;text-align:center}
+th{background:var(--blue);color:white}
+.password-container{position:relative}
+.password-container input{width:calc(100% - 30px)}
+.password-container span{
+  position:absolute;
+  right:10px;
+  top:50%;
+  transform:translateY(-50%);
+  cursor:pointer;
+  font-size:18px;
+  color:#555;
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+let currentUser=null;
+let students=[];
+let records=[];
+let classStart=null;
+let currentReportHTML="";
+
+// ===== STORAGE =====
+function getUsers(){return JSON.parse(localStorage.getItem("users")||"{}")}
+function saveUsers(u){localStorage.setItem("users",JSON.stringify(u))}
+function saveSession(){
+  localStorage.setItem("currentUser",currentUser);
+  localStorage.setItem("students_"+currentUser,JSON.stringify(students));
+  localStorage.setItem("records_"+currentUser,JSON.stringify(records));
+  localStorage.setItem("start_"+currentUser,classStart);
+}
+function loadSession(){
+  currentUser=localStorage.getItem("currentUser");
+  if(currentUser){
+    students=JSON.parse(localStorage.getItem("students_"+currentUser)||"[]");
+    records=JSON.parse(localStorage.getItem("records_"+currentUser)||"[]");
+    classStart=localStorage.getItem("start_"+currentUser);
+    if(students.length===0){renderAddStudents();}
+    else{renderAttendance();}
+  }else renderHome();
+}
+
+// ===== UTIL =====
+function formatName(n){return n.toLowerCase().replace(/\b\w/g,c=>c.toUpperCase())}
+function formatLongDate(d){return new Date(d).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})}
+
+// ===== LOGIN/SIGNUP =====
+function renderHome(){
+  app.innerHTML=`<div class="card">
+    <h2>4Ps Attendance Monitoring System</h2>
+    <button onclick="renderLogin()">Log In</button>
+    <button onclick="renderSignup()">Sign Up</button>
+  </div>`;
+}
+
+function renderSignup(){
+  app.innerHTML=`<div class="card">
+    <h2>Create Teacher Account</h2>
+    <input id="user" placeholder="Username">
+    <div class="password-container">
+      <input id="pass" type="password" placeholder="Password">
+      <span onclick="togglePassword('pass')">&#128065;</span>
+    </div>
+    <input id="section" placeholder="Grade & Section">
+    <label>Class Opening Date</label>
+    <input type="date" id="startDate">
+    <button onclick="signup()">Create</button>
+    <button onclick="renderHome()">Back</button>
+  </div>`;
+}
+
+function signup(){
+  let u=document.getElementById("user").value.trim();
+  let p=document.getElementById("pass").value.trim();
+  let s=document.getElementById("section").value.trim();
+  let start=document.getElementById("startDate").value;
+  if(!u||!p||!s||!start)return alert("Complete all fields");
+  let users=getUsers();
+  if(users[u])return alert("Username already exists");
+  users[u]={password:p,section:s};
+  saveUsers(users);
+  localStorage.setItem("start_"+u,start);
+  alert("Account created successfully");
+  renderLogin();
+}
+
+function renderLogin(){
+  app.innerHTML=`<div class="card">
+    <h2>Teacher Log In</h2>
+    <input id="user" placeholder="Username">
+    <div class="password-container">
+      <input id="pass" type="password" placeholder="Password">
+      <span onclick="togglePassword('pass')">&#128065;</span>
+    </div>
+    <button onclick="login()">Log In</button>
+    <button onclick="renderHome()">Back</button>
+  </div>`;
+}
+
+function login(){
+  let u=document.getElementById("user").value.trim();
+  let p=document.getElementById("pass").value.trim();
+  let users=getUsers();
+  if(!users[u]||users[u].password!==p)return alert("Invalid login");
+  currentUser=u;
+  students=JSON.parse(localStorage.getItem("students_"+u)||"[]");
+  records=JSON.parse(localStorage.getItem("records_"+u)||"[]");
+  classStart=localStorage.getItem("start_"+u);
+  saveSession();
+  if(students.length===0){renderAddStudents();}
+  else{renderAttendance();}
+}
+
+function togglePassword(id){
+  let input=document.getElementById(id);
+  input.type = input.type==='password'?'text':'password';
+}
+
+// ===== ADD STUDENTS =====
+function renderAddStudents(){
+  app.innerHTML=`<div class="card">
+    <h2>Add Students</h2>
+    <input id="studentName" placeholder="Student Name">
+    <button onclick="addStudent('Male')">Add Male Student</button>
+    <button onclick="addStudent('Female')">Add Female Student</button>
+    <div id="studentList"></div>
+    <button onclick="proceedAttendance()">Generate Attendance</button>
+  </div>`;
+  updateStudentList();
+}
+
+function addStudent(g){
+  let name=document.getElementById("studentName").value.trim();
+  if(!name) return alert("Enter student name");
+  students.push({name:name,gender:g,status:""});
+  saveSession();
+  document.getElementById("studentName").value="";
+  updateStudentList();
+}
+
+function updateStudentList(){
+  let html="<table><tr><th>Name</th><th>Gender</th><th>Actions</th></tr>";
+  students.forEach((s,i)=>{
+    html+=`<tr><td>${formatName(s.name)}</td><td>${s.gender}</td>
+      <td><button onclick="editStudent(${i})">Edit</button>
+      <button onclick="deleteStudent(${i})">Delete</button></td></tr>`;
+  });
+  html+="</table>";
+  document.getElementById("studentList").innerHTML=html;
+}
+
+function editStudent(i){
+  let n=prompt("Edit name:",students[i].name);
+  if(n){students[i].name=n.trim();saveSession();updateStudentList();}
+}
+
+function deleteStudent(i){
+  if(confirm("Delete student?")){
+    students.splice(i,1);
+    saveSession();
+    updateStudentList();
+  }
+}
+
+function proceedAttendance(){
+  if(students.length===0)return alert("Add at least one student");
+  renderAttendance();
+}
+
+// ===== ATTENDANCE =====
+function renderAttendance(){
+  let users=getUsers();
+  let today=new Date().toDateString();
+  let alreadySaved=records.some(r=>r.date===today);
+
+  app.innerHTML=`<div class="card">
+    <h2>${users[currentUser].section}</h2>
+    <p>${today}</p>
+    <div id="attendanceOnly">
+      <table id="table">
+        <tr><th>No</th><th>Name</th><th>Gender</th><th>Status</th></tr>
+      </table>
+      <p id="presentTotal"></p>
+      <p id="absentTotal"></p>
+    </div>
+    <button onclick="saveRecord()" ${alreadySaved?"disabled":""}>
+      ${alreadySaved?"Saved Today":"Save Record"}
+    </button>
+    <button onclick="saveImage()">Save Image</button>
+    <button onclick="renderRecords()">Records</button>
+    <button onclick="logout()">Logout</button>
+  </div>`;
+
+  students.sort((a,b)=>a.name.localeCompare(b.name));
+  let table=document.getElementById("table");
+  students.forEach((s,i)=>{
+    let tr=document.createElement("tr");
+    tr.innerHTML=`<td>${i+1}</td><td>${formatName(s.name)}</td><td>${s.gender}</td>
+      <td><button onclick="mark(${i},'Present')" class="${s.status==='Present'?'green':''}">Present</button>
+      <button onclick="mark(${i},'Absent')" class="${s.status==='Absent'?'red':''}">Absent</button></td>`;
+    table.appendChild(tr);
+  });
+  updateSummary();
+}
+
+function mark(i,status){
+  students[i].status=status;
+  saveSession();
+  renderAttendance();
+}
+
+function updateSummary(){
+  let p=students.filter(s=>s.status==="Present").length;
+  let a=students.filter(s=>s.status==="Absent").length;
+  document.getElementById("presentTotal").textContent="Total Present: "+p;
+  document.getElementById("absentTotal").textContent="Total Absent: "+a;
+}
+
+function saveRecord(){
+  let today=new Date().toDateString();
+  if(records.some(r=>r.date===today))return alert("Already saved today");
+  records.push({date:today,students:JSON.parse(JSON.stringify(students))});
+  students.forEach(s=>s.status="");
+  saveSession();
+  renderAttendance();
+  alert("Attendance saved successfully");
+}
+
+// ===== SAVE IMAGE =====
+function saveImage(){
+  html2canvas(document.getElementById("attendanceOnly"),{scale:3}).then(canvas=>{
+    let a=document.createElement("a");
+    a.download="attendance.png";
+    a.href=canvas.toDataURL();
+    a.click();
+  });
+}
+
+// ===== RECORDS / REPORTS =====
+function renderRecords(){
+  app.innerHTML=`<div class="card">
+    <h2>Attendance Records</h2>
+    <button onclick="generateWeekly()">Weekly</button>
+    <button onclick="generateMonthly()">Monthly</button>
+    <button onclick="generateYearly()">Yearly</button>
+    <button onclick="savePDF()">Save as PDF</button>
+    <button onclick="saveImageReport()">Save Image</button>
+    <button onclick="renderAttendance()">Back</button>
+    <div id="reportArea"></div>
+  </div>`;
+}
+
+// ===== WEEKLY REPORT (Mon-Fri) with "x" for absent =====
+function generateWeekly(){
+  if(!classStart) return alert("No class start date set");
+
+  let startDate = new Date(classStart);
+  let day = startDate.getDay();
+  if(day!==1){ startDate.setDate(startDate.getDate()-((day+6)%7)); }
+  let dates = [];
+  for(let i=0;i<5;i++){ let d=new Date(startDate); d.setDate(startDate.getDate()+i); dates.push(d); }
+
+  let html=`<h3>4Ps Attendance Weekly Report</h3>
+  <p>Date Range: ${formatLongDate(dates[0])} - ${formatLongDate(dates[4])}</p>
+  <table>
+    <tr><th>Student Name</th>`;
+
+  const weekdays=["Mon","Tue","Wed","Thu","Fri"];
+  weekdays.forEach(d=>html+=`<th>${d}</th>`);
+  html+=`<th>Total Present</th><th>Total Absent</th></tr>`;
+
+  students.forEach(st=>{
+    let p=0,a=0;
+    html+=`<tr><td>${formatName(st.name)}</td>`;
+    dates.forEach(d=>{
+      let rec=records.find(r=>new Date(r.date).toDateString()===d.toDateString());
+      if(rec){
+        let s=rec.students.find(x=>x.name===st.name);
+        if(s){
+         if(s.status==="Absent"){ 
+  html+=`<td style="color:red; font-weight:bold;">✖</td>`; 
+  a++; 
+}
+else if(s.status==="Present"){ 
+  html+=`<td style="color:green; font-weight:bold;">✔</td>`; 
+  p++; 
+}
+else html+="<td></td>";
+        } else html+="<td></td>";
+      } else html+="<td></td>";
+    });
+    html+=`<td>${p}</td><td>${a}</td></tr>`;
+  });
+
+  html+="</table>";
+  currentReportHTML=html;
+  document.getElementById("reportArea").innerHTML=html;
+}
+
+// ===== MONTHLY / YEARLY REPORTS (Summary) =====
+function generateMonthly(){
+  if(!classStart) return alert("No class start date set");
+  let today=new Date();
+  let first=new Date(today.getFullYear(),today.getMonth(),1);
+  let last = new Date(today.getFullYear(),today.getMonth()+1,0);
+
+  let html=`<h3>4Ps Attendance Monthly Report</h3>
+  <p>Date Range: ${formatLongDate(first)} - ${formatLongDate(last)}</p>
+  <table><tr><th>Student Name</th><th>Total Present</th><th>Total Absent</th></tr>`;
+
+  students.forEach(st=>{
+    let p=0,a=0;
+    records.forEach(r=>{
+      let d=new Date(r.date);
+      if(d>=first && d<=last){
+        let s=r.students.find(x=>x.name===st.name);
+        if(s){ if(s.status==="Present") p++; else if(s.status==="Absent") a++; }
+      }
+    });
+    html+=`<tr><td>${formatName(st.name)}</td><td>${p}</td><td>${a}</td></tr>`;
+  });
+
+  html+="</table>";
+  currentReportHTML=html;
+  document.getElementById("reportArea").innerHTML=html;
+}
+
+function generateYearly(){
+  if(!classStart) return alert("No class start date set");
+  let today=new Date();
+  let first = new Date(today.getFullYear(),0,1);
+  let last = new Date(today.getFullYear(),11,31);
+
+  let html=`<h3>4Ps Attendance Yearly Report</h3>
+  <p>Date Range: ${formatLongDate(first)} - ${formatLongDate(last)}</p>
+  <table><tr><th>Student Name</th><th>Total Present</th><th>Total Absent</th></tr>`;
+
+  students.forEach(st=>{
+    let p=0,a=0;
+    records.forEach(r=>{
+      let d=new Date(r.date);
+      if(d>=first && d<=last){
+        let s=r.students.find(x=>x.name===st.name);
+        if(s){ if(s.status==="Present") p++; else if(s.status==="Absent") a++; }
+      }
+    });
+    html+=`<tr><td>${formatName(st.name)}</td><td>${p}</td><td>${a}</td></tr>`;
+  });
+
+  html+="</table>";
+  currentReportHTML=html;
+  document.getElementById("reportArea").innerHTML=html;
+}
+
+// ===== SAVE REPORT =====
+function saveImageReport(){
+  if(!currentReportHTML) return alert("Generate report first");
+  html2canvas(document.getElementById("reportArea"),{scale:3}).then(canvas=>{
+    let a=document.createElement("a");
+    a.download="attendance_report.png";
+    a.href=canvas.toDataURL();
+    a.click();
+  });
+}
+
+function savePDF(){
+  if(!currentReportHTML) return alert("Generate report first");
+  html2canvas(document.getElementById("reportArea")).then(canvas=>{
+    const imgData=canvas.toDataURL("image/png");
+    const { jsPDF }=window.jspdf;
+    let pdf=new jsPDF('l','mm','a4');
+    pdf.addImage(imgData,'PNG',10,10,277,0);
+    pdf.save("Attendance_Report.pdf");
+  });
+}
+
+function logout(){
+  localStorage.removeItem("currentUser");
+  location.reload();
+}
+
+loadSession();
+</script>
+</body>
+</html>
